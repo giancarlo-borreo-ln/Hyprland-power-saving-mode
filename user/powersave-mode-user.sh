@@ -144,7 +144,10 @@ case "$ACTION" in
         [ -e "$MARKER" ] || exit 0
         # Re-apply after login without overwriting the saved originals.
         sleep 2
-        pkexec "$ROOT_HELPER" on >/dev/null 2>&1 || true
+        for _ in 1 2 3; do
+            pkexec "$ROOT_HELPER" on >/dev/null 2>&1 && break
+            sleep 2
+        done
         apply_display
         stop_ollama
         ;;
