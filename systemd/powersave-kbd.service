@@ -6,6 +6,7 @@ Before=display-manager.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/powersave-mode kbd-boot
+ExecStop=/usr/local/bin/powersave-mode kbd-shutdown
 RemainAfterExit=yes
 
 [Install]

@@ -218,14 +218,22 @@ action=${1:-toggle}
 : > "$LOG_FILE"
 
 case "$action" in
-    on|off|toggle|status|kbd-boot) ;;
-    *) say "usage: $0 on|off|toggle|status|kbd-boot"; exit 2 ;;
+    on|off|toggle|status|kbd-boot|kbd-shutdown) ;;
+    *) say "usage: $0 on|off|toggle|status|kbd-boot|kbd-shutdown"; exit 2 ;;
 esac
 
 if [ "$action" = "kbd-boot" ]; then
     # Run at boot from systemd, before the display manager.
     if marker_any_user; then
         kbd_off
+    fi
+    exit 0
+fi
+
+if [ "$action" = "kbd-shutdown" ]; then
+    # Leave classic blue in the EC, so the firmware boot screen is not RGB.
+    if marker_any_user; then
+        kbd_blue
     fi
     exit 0
 fi
