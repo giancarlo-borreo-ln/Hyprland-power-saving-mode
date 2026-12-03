@@ -1,0 +1,14 @@
+// Allow members of the "wheel" group to toggle the local power-saving helper
+// without a password prompt. The helper only accepts on|off|toggle|status and
+// performs no user-controlled commands.
+polkit.addRule(function(action, subject) {
+    if (action.id != "org.freedesktop.policykit.exec")
+        return;
+
+    var program = action.lookup("program");
+    if (program == "/usr/local/bin/powersave-mode" &&
+        subject.isInGroup("wheel") &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

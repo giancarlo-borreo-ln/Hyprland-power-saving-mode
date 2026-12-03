@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# powersave-mode: privileged half of the Hyprland power-saving toggle.
+#
+# Usage: pkexec /usr/local/bin/powersave-mode <on|off|toggle|status>
+#
+# The user-visible on/off marker lives in
+#   ~/.local/state/powersave-mode/enabled
+# so it survives a logout and a reboot. Hyprland reads that marker at startup
+# and selects the Intel iGPU only, which lets the NVIDIA dGPU runtime-suspend.
+
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+STATE_DIR=/run/powersave-mode
+ORIG_DIR=$STATE_DIR/orig
+LOG_FILE=$STATE_DIR/last.log
+
+umask 022
+mkdir -p "$STATE_DIR" "$ORIG_DIR"
+chmod 755 "$STATE_DIR" "$ORIG_DIR"
+
+# Resolve the invoking user's home so we can read the persistent marker.
+uid=${PKEXEC_UID:-$(id -u)}
+if [ "$uid" = "0" ]; then
+    user_home=${HOME:-/root}
+else
+    user_home=$(getent passwd "$uid" 2>/dev/null | cut -d: -f6)
+    [ -n "$user_home" ] || user_home=/root
+fi
+USER_STATE="$user_home/.local/state/powersave-mode"
+USER_MARKER="$USER_STATE/enabled"
+
+log() { printf '%s\n' "$*" >> "$LOG_FILE"; }
+say() { printf '%s\n' "$*"; log "$*"; }
+
+save() { # save <name> <sysfs file>
+    local name=$1 file=$2
+    [ -e "$ORIG_DIR/$name" ] && return 0
+    [ -r "$file" ] || return 0
+    cat "$file" > "$ORIG_DIR/$name" 2>/dev/null || true
+}
+
+restore_file() { # restore_file <name> <sysfs file>
+    local name=$1 file=$2
+    [ -r "$ORIG_DIR/$name" ] || return 0
+    cat "$ORIG_DIR/$name" > "$file" 2>/dev/null || true
+}
+
+write_file() { # write_file <value> <sysfs file>
+    local value=$1 file=$2
+    [ -w "$file" ] || return 0
+    printf '%s\n' "$value" > "$file" 2>/dev/null || log "write failed: $file = $value"
+}
+
+current_state() {
+    if [ -e "$USER_MARKER" ]; then
+        echo on
+    else
+        echo off
+    fi
+}
+
+# ---------------------------------------------------------------- CPU
+cpu_on() {
+    save cpu0_gov /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor
+    save cpu0_epp /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference
+    save no_turbo /sys/devices/system/cpu/intel_pstate/no_turbo
+    save max_perf_pct /sys/devices/system/cpu/intel_pstate/max_perf_pct
+
+    local f
+    for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        write_file powersave "$f"
+    done
+    for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        write_file power "$f"
+    done
+    write_file 1 /sys/devices/system/cpu/intel_pstate/no_turbo
+    write_file 35 /sys/devices/system/cpu/intel_pstate/max_perf_pct
+
+    # Package power limits: 8 W sustained, 15 W short burst.
+    save rapl_pl1 /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw
+    save rapl_pl2 /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw
+    write_file 8000000 /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw
+    write_file 15000000 /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw
+}
+
+cpu_off() {
+    local f
+    for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+        restore_file cpu0_gov "$f"
+    done
+    for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+        restore_file cpu0_epp "$f"
+    done
+    restore_file no_turbo /sys/devices/system/cpu/intel_pstate/no_turbo
+    restore_file max_perf_pct /sys/devices/system/cpu/intel_pstate/max_perf_pct
+    restore_file rapl_pl1 /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw
+    restore_file rapl_pl2 /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw
+}
+
+# ---------------------------------------------------------------- GPU
+compositor_uses_nvidia() {
+    local hpid env
+    hpid=$(pgrep -x Hyprland 2>/dev/null | head -n1)
+    [ -n "$hpid" ] || return 1
+    tr '\0' '\n' < "/proc/$hpid/environ" 2>/dev/null | grep -q 'AQ_DRM_DEVICES=.*nvidia'
+}
+
+gpu_on() {
+    command -v nvidia-smi >/dev/null 2>&1 || return 0
+    if ! compositor_uses_nvidia; then
+        log "compositor is not using NVIDIA; leaving the dGPU to runtime-suspend"
+        return 0
+    fi
+    log "nvidia -lgc 210,450: $(nvidia-smi -lgc 210,450 2>&1 || true)"
+    touch "$ORIG_DIR/gpu_locked"
+}
+
+gpu_off() {
+    command -v nvidia-smi >/dev/null 2>&1 || return 0
+    [ -e "$ORIG_DIR/gpu_locked" ] || return 0
+    nvidia-smi -rgc >/dev/null 2>&1 || true
+    rm -f "$ORIG_DIR/gpu_locked"
+}
+
+# ---------------------------------------------------------------- keyboard
+# Acer Predator PT314-51s: the EC exposes the 4-zone backlight through the
+# facer / acer-gkbbl kernel module. Payload is 10 bytes, wave mode.
+kbd_available() { [ -e /dev/acer-gkbbl-0 ]; }
+
+kbd_set() { # kbd_set <brightness 0-100>
+    local brightness=$1
+    kbd_available || return 0
+    timeout 5 python3 - "$brightness" <<'PY' 2>/dev/null || log "keyboard backlight write failed"
+import os, sys
+b = max(0, min(100, int(sys.argv[1])))
+p = [0] * 16
+p[0] = 3      # wave
+p[1] = 4      # speed
+p[2] = b      # brightness
+p[3] = 8      # wave length
+p[4] = 1      # direction
+p[5] = 50     # R
+p[6] = 255    # G
+p[7] = 50     # B
+p[9] = 1      # apply
+fd = os.open("/dev/acer-gkbbl-0", os.O_WRONLY)
+os.write(fd, bytes(p))
+os.close(fd)
+PY
+}
+
+kbd_off() {
+    kbd_available || { log "keyboard backlight device not present"; return 0; }
+    kbd_set 0
+    log "keyboard backlight off"
+}
+
+kbd_restore() {
+    kbd_available || return 0
+    # The module has no read-back; do not invent an effect. Stay off unless the
+    # user explicitly wrote a brightness into keyboard-brightness.
+    local brightness=0
+    if [ -r "$USER_STATE/keyboard-brightness" ]; then
+        brightness=$(head -n1 "$USER_STATE/keyboard-brightness" 2>/dev/null)
+        case "$brightness" in ''|*[!0-9]*) brightness=0 ;; esac
+    fi
+    kbd_set "$brightness"
+    log "keyboard backlight restored to $brightness"
+}
+
+# ---------------------------------------------------------------- radios
+bt_on() {
+    systemctl is-active --quiet bluetooth 2>/dev/null \
+        && touch "$ORIG_DIR/bt_was_active"
+    if command -v rfkill >/dev/null 2>&1; then
+        rfkill list bluetooth 2>/dev/null | grep -m1 "Soft blocked: no" \
+            >/dev/null && touch "$ORIG_DIR/bt_was_unblocked"
+        rfkill block bluetooth >/dev/null 2>&1 || true
+    fi
+    systemctl stop bluetooth >/dev/null 2>&1 || true
+}
+
+bt_off() {
+    if command -v rfkill >/dev/null 2>&1; then
+        [ -e "$ORIG_DIR/bt_was_unblocked" ] \
+            && rfkill unblock bluetooth >/dev/null 2>&1 || true
+    fi
+    [ -e "$ORIG_DIR/bt_was_active" ] \
+        && systemctl start bluetooth >/dev/null 2>&1 || true
+}
+
+wifi_on() {
+    local iface
+    iface=$(basename "$(ls -d /sys/class/net/wl* 2>/dev/null | head -n1)" 2>/dev/null)
+    [ -n "$iface" ] || return 0
+    if command -v iw >/dev/null 2>&1; then
+        iw dev "$iface" get power_save 2>/dev/null | grep -q "on" \
+            && touch "$ORIG_DIR/wifi_ps_on"
+        iw dev "$iface" set power_save on >/dev/null 2>&1 || true
+    fi
+}
+
+wifi_off() {
+    local iface
+    iface=$(basename "$(ls -d /sys/class/net/wl* 2>/dev/null | head -n1)" 2>/dev/null)
+    [ -n "$iface" ] || return 0
+    [ -e "$ORIG_DIR/wifi_ps_on" ] && return 0
+    command -v iw >/dev/null 2>&1 \
+        && iw dev "$iface" set power_save off >/dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------- main
+action=${1:-toggle}
+: > "$LOG_FILE"
+
+case "$action" in
+    on|off|toggle|status) ;;
+    *) say "usage: $0 on|off|toggle|status"; exit 2 ;;
+esac
+
+state=$(current_state)
+
+if [ "$action" = "status" ]; then
+    say "$state"
+    exit 0
+fi
+
+if [ "$action" = "toggle" ]; then
+    [ "$state" = "on" ] && action=off || action=on
+fi
+
+if [ "$action" = "on" ]; then
+    log "=== enabling power saving ==="
+    cpu_on
+    gpu_on
+    bt_on
+    wifi_on
+    kbd_off
+    mkdir -p "$USER_STATE" 2>/dev/null || true
+    touch "$USER_MARKER" 2>/dev/null || true
+    say "power saving on"
+else
+    log "=== restoring normal power ==="
+    kbd_restore
+    wifi_off
+    bt_off
+    gpu_off
+    cpu_off
+    rm -f "$USER_MARKER" 2>/dev/null || true
+    say "power saving off"
+fi
+
+chmod 644 "$LOG_FILE" 2>/dev/null || true
+exit 0
