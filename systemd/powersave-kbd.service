@@ -1,0 +1,12 @@
+[Unit]
+Description=Power saving: switch Acer keyboard backlight off before login
+After=systemd-modules-load.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/powersave-mode kbd-boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -12,6 +12,9 @@ say() { printf '\033[1m%s\033[0m\n' "$*"; }
 say "Installing privileged helper and polkit rule"
 pkexec install -m 755 -o root -g root "$REPO/root/powersave-mode" /usr/local/bin/powersave-mode
 pkexec install -m 644 -o root -g root "$REPO/polkit/49-powersave-mode.rules" /etc/polkit-1/rules.d/49-powersave-mode.rules
+pkexec install -m 644 -o root -g root "$REPO/systemd/powersave-kbd.service" /etc/systemd/system/powersave-kbd.service
+pkexec systemctl daemon-reload
+pkexec systemctl enable powersave-kbd.service >/dev/null 2>&1 || true
 
 say "Installing user script"
 install -Dm 755 "$REPO/user/powersave-mode-user.sh" "$HYPR_CUSTOM/scripts/powersave-mode-user.sh"

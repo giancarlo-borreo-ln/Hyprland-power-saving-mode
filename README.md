@@ -34,12 +34,10 @@ once:
 sudo ./optional/install-acer-rgb.sh
 ```
 
-The mode writes brightness 0 to `/dev/acer-gkbbl-0`. The module has no read-back, so the
-process does **not** invent an effect when the mode is turned off: the backlight stays off.
-To restore a brightness, write a number (0–100) to
-`~/.local/state/powersave-mode/keyboard-brightness`. Note: the payload also carries a
-mode/colour, so re-enabling the backlight through this module will display its default wave
-effect; use the Fn brightness key or PredatorSense to pick your effect.
+The mode writes classic Acer blue with brightness 0 to the module, and restores blue at
+brightness 100 when the mode is turned off. A boot-time systemd unit
+(`powersave-kbd.service`) sets it to blue/0 before the display manager, so the login
+screen never shows the RGB wave.
 
 ## Important: the GPU needs one relogin
 
