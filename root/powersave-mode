@@ -100,10 +100,8 @@ cpu_off() {
 
 # ---------------------------------------------------------------- GPU
 compositor_uses_nvidia() {
-    local hpid env
-    hpid=$(pgrep -x Hyprland 2>/dev/null | head -n1)
-    [ -n "$hpid" ] || return 1
-    tr '\0' '\n' < "/proc/$hpid/environ" 2>/dev/null | grep -q 'AQ_DRM_DEVICES=.*nvidia'
+    # hl.env() does not appear in Hyprland's own /proc environ; use the DRM fds.
+    command -v fuser >/dev/null 2>&1 && fuser -s /dev/nvidiactl 2>/dev/null
 }
 
 gpu_on() {

@@ -157,14 +157,14 @@ ContentPage {
         }
         StyledText {
             Layout.fillWidth: true
-            text: Translation.tr("• Radios: Bluetooth off, Wi-Fi power saving on
+            text: Translation.tr("• Radios: Bluetooth off, Wi-Fi power saving on")
+            font.pixelSize: Appearance.font.pixelSize.small
+            color: Appearance.colors.colOnLayer2
+            wrapMode: Text.WordWrap
         }
         StyledText {
             Layout.fillWidth: true
             text: Translation.tr("• Keyboard: Acer RGB backlight off (requires the facer module)")
-            font.pixelSize: Appearance.font.pixelSize.small
-            color: Appearance.colors.colOnLayer2
-            wrapMode: Text.WordWrap")
             font.pixelSize: Appearance.font.pixelSize.small
             color: Appearance.colors.colOnLayer2
             wrapMode: Text.WordWrap
