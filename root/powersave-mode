@@ -134,42 +134,42 @@ gpu_off() {
 # facer / acer-gkbbl kernel module. Payload is 16 bytes, static blue.
 kbd_available() { [ -e /dev/acer-gkbbl-0 ]; }
 
-kbd_set() { # kbd_set <brightness 0-100>; always static blue
-    local brightness=$1
+kbd_off() {
+    kbd_available || { log "keyboard backlight device not present"; return 0; }
+    # Wave payload at brightness 0 is the reliable "off" path on this EC.
+    timeout 5 python3 - <<'PY' 2>/dev/null || log "keyboard backlight off failed"
+import os
+p = [0] * 16
+p[0] = 3; p[1] = 4; p[2] = 0; p[3] = 8; p[4] = 1
+p[5] = 50; p[6] = 255; p[7] = 50; p[9] = 1
+fd = os.open("/dev/acer-gkbbl-0", os.O_WRONLY)
+os.write(fd, bytes(p))
+os.close(fd)
+PY
+    log "keyboard backlight off"
+}
+
+kbd_blue() { # static classic blue at brightness 100
     kbd_available || return 0
-    timeout 5 python3 - "$brightness" <<'PY' 2>/dev/null || log "keyboard backlight write failed"
-import os, sys
-b = max(0, min(100, int(sys.argv[1])))
+    timeout 5 python3 - <<'PY' 2>/dev/null || log "keyboard blue restore failed"
+import os
 # Classic Acer blue on all four zones.
 for zone in range(4):
     fd = os.open("/dev/acer-gkbbl-static-0", os.O_WRONLY)
-    os.write(fd, bytes([1 << zone, 0, 0, 255]))
+    os.write(fd, bytes([1 << zone, 0, 80, 255]))
     os.close(fd)
-# Dynamic payload: static mode, only brightness changes.
 p = [0] * 16
-p[2] = b
+p[2] = 100
 p[9] = 1
 fd = os.open("/dev/acer-gkbbl-0", os.O_WRONLY)
 os.write(fd, bytes(p))
 os.close(fd)
 PY
-}
-
-kbd_off() {
-    kbd_available || { log "keyboard backlight device not present"; return 0; }
-    kbd_set 0
-    log "keyboard backlight off"
+    log "keyboard backlight restored to blue"
 }
 
 kbd_restore() {
-    kbd_available || return 0
-    local brightness=100
-    if [ -r "$USER_STATE/keyboard-brightness" ]; then
-        brightness=$(head -n1 "$USER_STATE/keyboard-brightness" 2>/dev/null)
-        case "$brightness" in ''|*[!0-9]*) brightness=100 ;; esac
-    fi
-    kbd_set "$brightness"
-    log "keyboard backlight restored to $brightness"
+    kbd_blue
 }
 
 # ---------------------------------------------------------------- radios
